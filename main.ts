@@ -12,6 +12,12 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
+// Apex Drift GP — this entry's entrypoint: it hands the pseudo-3D arcade racer in game/
+// (three tracks, three cars, three laps, synth engine audio) and its four race screenshots
+// to /output and writes the dossier the judge reads. The starter's Block Dodger is gone;
+// this file now only ships Apex Drift GP, nothing else.
+const ENTRY_VERSION = 'apex-drift-gp-1.0.0';
+
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,6 +27,7 @@ import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTE
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+console.log(`Apex Drift GP entry ${ENTRY_VERSION}: copying game/ and screenshots/ to ${out}`);
 
 mkdirSync(out, { recursive: true });
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
