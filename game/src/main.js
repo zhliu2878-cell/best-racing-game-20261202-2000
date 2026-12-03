@@ -2,10 +2,9 @@
 // Screens: title (pick a track and a car) → 3-2-1-GO countdown → race →
 // results. The HUD (speed, lap, position, timer, boost, minimap) is drawn
 // on the canvas so it shows in screenshots exactly as the player sees it.
-// `?shot=start|race|drift|finish` freezes a deterministic frame for the
-// entry's screenshots; `?autoplay=1` starts a race with the AI driving.
+// `?autoplay=1` drives the selected track for smoke testing.
 
-import { CARS, DRAW_DISTANCE, SEGMENT_LENGTH, TOTAL_LAPS, TRACKS, formatTime, ordinal } from './config.js';
+import { CARS, SEGMENT_LENGTH, TOTAL_LAPS, TRACKS, formatTime, ordinal } from './config.js';
 import { Renderer } from './render.js';
 import { Race } from './race.js';
 import { SoundEngine } from './audio.js';
@@ -14,7 +13,11 @@ import { findSegment, trackOutline } from './track.js';
 
 const WIDTH = 1280;
 const HEIGHT = 720;
-const BEST_KEY = 'apex-drift-gp-best-lap';
+const BEST_KEY = 'apex-drift-gp-records-v2';
+let records = {};
+try { records = JSON.parse(localStorage.getItem(BEST_KEY) || '{}') || {}; } catch {}
+const bestFor = (t, c) => records[TRACKS[t].id + ':' + CARS[c].id] || null;
+const status = document.getElementById('status');
 
 const canvas = document.getElementById('game');
 canvas.width = WIDTH;
@@ -26,25 +29,24 @@ const sound = new SoundEngine();
 input.onFirstGesture = () => sound.ensure();
 
 const params = new URLSearchParams(location.search);
-const shotMode = params.get('shot');
 const autoplay = params.get('autoplay') === '1';
 
 const game = {
   screen: 'title', // title | countdown | race | paused | results
-  trackIndex: 0,
-  carIndex: 0,
+  trackIndex: Math.max(0, TRACKS.findIndex((t) => t.id === params.get('track'))),
+  carIndex: Math.max(0, CARS.findIndex((c) => c.id === params.get('car'))),
   race: null,
   countT: 0,
   countShown: 4,
   time: 0,
   skyDrift: 0,
-  bestLap: Number(localStorage.getItem(BEST_KEY) || 0) || null,
+  get bestLap() { return bestFor(this.trackIndex, this.carIndex); },
+  resumeScreen: 'race',
   newBest: false,
   results: null,
   flash: '',
   flashT: 0,
   autopilot: autoplay,
-  frozen: false,
 };
 
 function newRace() {
@@ -54,20 +56,19 @@ function newRace() {
   game.countShown = 4;
   game.newBest = false;
   game.flash = '';
-}
-
-function startCountdown() {
+  game.flashT = 0;
   game.race.countdown = 1;
+  status.textContent = `${game.race.trackDef.name} · ${game.race.car.name} · starting grid`;
 }
 
 function finishRace() {
   const r = game.race;
   const total = r.finishTime * 1000;
   const best = r.lapTimes.length ? Math.min(...r.lapTimes) : null;
-  game.newBest = best != null && (game.bestLap == null || best < game.bestLap);
+  game.newBest = !game.autopilot && best != null && (game.bestLap == null || best < game.bestLap);
   if (game.newBest) {
-    game.bestLap = best;
-    localStorage.setItem(BEST_KEY, String(best));
+    records[r.trackDef.id + ':' + r.car.id] = best;
+    try { localStorage.setItem(BEST_KEY, JSON.stringify(records)); } catch {}
   }
   game.results = {
     total,
@@ -77,79 +78,15 @@ function finishRace() {
     standings: r.standings,
   };
   game.screen = 'results';
+  status.textContent = `Finished ${ordinal(game.results.rank)} · ${formatTime(total)}`;
   sound.idle();
   sound.fanfare();
-}
-
-// --- Deterministic screenshot states -------------------------------------
-function applyShot(name) {
-  game.frozen = true;
-  if (name === 'start') {
-    game.screen = 'title';
-    return;
-  }
-  game.race = new Race(TRACKS[0], CARS[0], 7);
-  const r = game.race;
-  if (name === 'race' || name === 'drift') {
-    game.screen = 'race';
-    r.lap = 2;
-    r.lapStart = 61.2;
-    r.raceTime = 96.4;
-    r.position = r.track.length * 0.42;
-    r.speed = r.car.topSpeed * (name === 'drift' ? 0.82 : 0.92);
-    r.playerX = name === 'drift' ? 0.55 : -0.15;
-    r.drift = name === 'drift' ? 0.9 : 0.1;
-    r.boost = name === 'drift' ? 0.35 : 0.8;
-    r.lapTimes = [61234];
-    r.boosting = name === 'drift';
-    game.bestLap = 61234;
-    // Place rivals around the player so the frame reads as a race:
-    // two just ahead in view, one alongside, the rest further up the road.
-    const spots = [
-      { z: r.position + 1500, offset: -0.35 },
-      { z: r.position + 2600, offset: 0.3 },
-      { z: r.position + 800, offset: 0.45 },
-      { z: r.position + 3800, offset: -0.1 },
-      { z: r.position + 5200, offset: 0.2 },
-      { z: r.position + 6800, offset: -0.4 },
-      { z: r.position + 8500, offset: 0.1 },
-    ];
-    r.opponents.forEach((o, i) => {
-      const s = spots[i % spots.length];
-      o.z = ((s.z % r.track.length) + r.track.length) % r.track.length;
-      o.offset = s.offset;
-      o.lap = 2;
-      o.total = (o.lap - 1) * r.track.length + o.z;
-    });
-    r.updateSegments();
-    for (const seg of r.track.segments) seg.cars = [];
-    for (const o of r.opponents) {
-      findSegment(r.track, o.z).cars.push({ offset: o.offset, z: o.z, livery: o.livery, isPlayer: false });
-    }
-    r.updateSegments();
-  } else if (name === 'finish') {
-    game.screen = 'results';
-    r.finished = true;
-    r.finishTime = 187.432;
-    r.lapTimes = [61234, 59871, 66327];
-    r.lap = TOTAL_LAPS;
-    r.position = r.track.length - 1;
-    game.results = {
-      total: 187432,
-      laps: [61234, 59871, 66327],
-      best: 59871,
-      rank: 1,
-      standings: r.standings,
-    };
-    game.newBest = true;
-    game.bestLap = 59871;
-  }
 }
 
 // --- HUD ------------------------------------------------------------------
 function drawHud() {
   const r = game.race;
-  const kmh = Math.round(r.speedRatio * 320);
+  const kmh = Math.round(Math.abs(r.speed) / 11800 * 320);
   ctx.textAlign = 'left';
   // Speed.
   ctx.fillStyle = 'rgba(10,10,18,0.62)';
@@ -164,7 +101,7 @@ function drawHud() {
   ctx.fillText('km/h', 44 + kmhW + 12, HEIGHT - 48);
   ctx.fillStyle = r.boosting ? '#37e8ff' : '#ffd23e';
   ctx.font = 'bold 15px system-ui, sans-serif';
-  ctx.fillText(r.boosting ? 'BOOST!' : 'BOOST [SPACE]', 44, HEIGHT - 30);
+  ctx.fillText(r.speed < 0 ? 'REVERSE' : r.boosting ? 'BOOST!' : 'BOOST [SPACE]', 44, HEIGHT - 30);
   // Boost bar.
   ctx.fillStyle = 'rgba(255,255,255,0.25)';
   ctx.fillRect(44, HEIGHT - 96, 210, 8);
@@ -193,6 +130,23 @@ function drawHud() {
   ctx.font = '15px system-ui, sans-serif';
   ctx.fillStyle = '#9be8ff';
   ctx.fillText(`BEST LAP ${game.bestLap ? formatTime(game.bestLap) : '--:--.---'}`, WIDTH / 2, 100);
+  // Keep the circuit identity visible in gameplay and screenshots.
+  ctx.fillStyle = 'rgba(10,10,18,0.77)';
+  roundRect(24, 24, 267, 70, 12);
+  ctx.fill();
+  ctx.textAlign = 'left';
+  ctx.font = 'bold 21px system-ui, sans-serif';
+  ctx.fillStyle = '#fff';
+  ctx.fillText(r.trackDef.name.toUpperCase(), 43, 55);
+  ctx.font = 'bold 13px system-ui, sans-serif';
+  ctx.fillStyle = '#9be8ff';
+  ctx.fillText(`APEX DRIFT GP / ${r.car.name.toUpperCase()}`, 43, 77);
+  ctx.textAlign = 'center';
+  if (r.boosting || Math.abs(r.drift) > 0.6) {
+    ctx.font = 'italic 900 22px system-ui, sans-serif';
+    ctx.fillStyle = r.boosting ? '#37e8ff' : '#ffd23e';
+    ctx.fillText(r.boosting ? '⚡ BOOST ACTIVE' : 'DRIFT / CHARGING BOOST', WIDTH / 2, HEIGHT - 119);
+  }
   // Off-road warning.
   if (r.offRoad) {
     ctx.fillStyle = '#ff5d1f';
@@ -237,7 +191,6 @@ function drawMinimap() {
   outline.forEach((p, i) => {
     if (i === 0) ctx.moveTo(sx(p.x), sz(p.z)); else ctx.lineTo(sx(p.x), sz(p.z));
   });
-  ctx.closePath();
   ctx.stroke();
   // Rivals.
   for (const o of r.opponents) {
@@ -309,7 +262,7 @@ function drawTitle() {
   ctx.shadowBlur = 0;
   ctx.fillStyle = '#ffd23e';
   ctx.font = 'bold 24px system-ui, sans-serif';
-  ctx.fillText('8 cars · 3 laps · 3 tracks — brake late, drift, boost', WIDTH / 2, 158);
+  ctx.fillText('8 CARS   /   3 LAPS   /   3 CIRCUITS', WIDTH / 2, 158);
 
   // Track cards.
   ctx.font = 'bold 18px system-ui, sans-serif';
@@ -388,7 +341,7 @@ function drawCountdown() {
     skyDrift: 0,
   };
   renderer.render(state);
-  const n = Math.ceil(game.countT);
+  const n = Math.max(0, Math.ceil(3 - game.countT));
   ctx.textAlign = 'center';
   ctx.fillStyle = 'rgba(0,0,0,0.45)';
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
@@ -411,10 +364,13 @@ function drawResults() {
   ctx.fillStyle = '#fff';
   ctx.font = 'bold 30px system-ui, sans-serif';
   ctx.fillText(`Total time  ${formatTime(res.total)}`, WIDTH / 2, 168);
+  ctx.font = 'bold 16px system-ui, sans-serif';
+  ctx.fillStyle = '#9be8ff';
+  ctx.fillText(`${game.race.trackDef.name.toUpperCase()} / ${game.race.car.name.toUpperCase()}`, WIDTH / 2, 205);
   if (game.newBest) {
     ctx.fillStyle = '#37e8ff';
     ctx.font = 'bold 24px system-ui, sans-serif';
-    ctx.fillText('★ NEW BEST LAP! ★', WIDTH / 2, 206);
+    ctx.fillText('★ NEW BEST LAP! ★', WIDTH / 2, 236);
   }
   // Lap table.
   const x0 = WIDTH / 2 - 330;
@@ -442,7 +398,7 @@ function drawResults() {
     const cx = x0 + col * 340;
     ctx.fillStyle = row.isPlayer ? '#ffd23e' : '#ddd';
     ctx.font = `${row.isPlayer ? 'bold ' : ''}20px system-ui, sans-serif`;
-    const time = row.finished ? formatTime(row.finishTime * 1000) : 'racing';
+    const time = row.finished ? formatTime(row.finishTime * 1000) : 'on track';
     ctx.fillText(`${i + 1}.  ${row.name}`, cx, ry);
     ctx.textAlign = 'right';
     ctx.fillText(time, cx + 300, ry);
@@ -467,8 +423,21 @@ function drawResults() {
   if (input.button(bx + 340, by, 300, 56) || input.hit('Escape')) { game.screen = 'title'; }
 }
 
-function drawPaused() {
+function renderRace(r) {
+  const state = {
+    track: r.track, trackDef: r.trackDef, segments: r.track.segments,
+    baseSegment: r.baseSegment, basePercent: r.basePercent,
+    playerSegment: r.playerSegment, playerPercent: r.playerPercent,
+    playerX: r.playerX, speed: r.speed, car: r.car, time: game.time,
+    position: r.position, playerY: r.playerY, offRoad: r.offRoad, drift: r.drift,
+    boosting: r.boosting, skyDrift: r.playerX * 0.2,
+  };
+  renderer.render(state);
   drawHud();
+}
+
+function drawPaused() {
+  if (game.resumeScreen === 'countdown') drawCountdown(); else renderRace(game.race);
   ctx.fillStyle = 'rgba(0,0,0,0.55)';
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
   ctx.textAlign = 'center';
@@ -491,6 +460,11 @@ function frame(now) {
   if (game.screen === 'title') {
     drawTitle();
   } else if (game.screen === 'countdown') {
+    if (input.hit('KeyP', 'Escape')) {
+      game.resumeScreen = 'countdown'; game.screen = 'paused';
+      drawPaused(); input.endFrame(); requestAnimationFrame(frame); return;
+    }
+    if (input.hit('KeyR')) newRace();
     game.countT += dt;
     const shown = Math.ceil(3 - game.countT);
     if (shown !== game.countShown) {
@@ -500,12 +474,14 @@ function frame(now) {
     if (game.countT >= 3.1) {
       game.screen = 'race';
       game.race.countdown = 0;
-      sound.count(true);
+      game.flash = 'GO!';
+      game.flashT = 0.7;
+      status.textContent = 'Race started';
     }
     drawCountdown();
   } else if (game.screen === 'race') {
     const r = game.race;
-    if (!game.frozen) {
+    {
       // Autopilot for headless play-testing: hold the throttle and steer
       // toward the inside of the corner (the centrifugal push shoves the
       // car to the outside, so aiming inside holds the racing line).
@@ -518,6 +494,7 @@ function frame(now) {
         input.keys.Space = r.boost > 0.9;
       }
       const prevLap = r.lap;
+      const prevBump = r.bump;
       r.update(dt, input);
       if (r.lap !== prevLap) {
         if (r.lap <= TOTAL_LAPS) {
@@ -528,24 +505,18 @@ function frame(now) {
       }
       sound.setEngine(r.speedRatio, r.boosting);
       sound.setSkid(Math.abs(r.drift));
-      if (r.bump) sound.thud();
+      if (r.bump > prevBump) sound.thud();
       if (r.finished) finishRace();
     }
-    const state = {
-      track: r.track, trackDef: r.trackDef, segments: r.track.segments,
-      baseSegment: r.baseSegment, basePercent: r.basePercent,
-      playerSegment: r.playerSegment, playerPercent: r.playerPercent,
-      playerX: r.playerX, speed: r.speed, car: r.car, time: game.time,
-      position: r.position, playerY: r.playerY, offRoad: r.offRoad, drift: r.drift,
-      boosting: r.boosting, skyDrift: r.playerX * 0.2,
-    };
-    renderer.render(state);
-    drawHud();
-    if (input.hit('KeyP', 'Escape')) { game.screen = 'paused'; sound.idle(); }
-    if (input.hit('KeyR')) newRace();
+    renderRace(r);
+    if (game.screen === 'race' && input.hit('KeyP', 'Escape')) {
+      game.resumeScreen = 'race'; game.screen = 'paused'; sound.idle();
+    }
+    if (game.screen === 'race' && input.hit('KeyR')) newRace();
   } else if (game.screen === 'paused') {
     drawPaused();
-    if (input.hit('KeyP', 'Escape')) game.screen = 'race';
+    if (input.hit('KeyP')) game.screen = game.resumeScreen;
+    if (input.hit('Escape')) { game.screen = 'title'; sound.idle(); }
     if (input.hit('KeyR')) newRace();
   } else if (game.screen === 'results') {
     drawResults();
@@ -560,7 +531,10 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
-if (shotMode) applyShot(shotMode);
-else if (autoplay) newRace();
+if (autoplay) newRace();
+window.addEventListener('blur', () => {
+  if (game.autopilot || !['race', 'countdown'].includes(game.screen)) return;
+  game.resumeScreen = game.screen; game.screen = 'paused'; sound.idle();
+});
 window.__apex = game; // play-test handle: screen, race, track/car picks
 requestAnimationFrame(frame);

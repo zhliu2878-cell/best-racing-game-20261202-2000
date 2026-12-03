@@ -8,7 +8,6 @@ import { RUMBLE_LENGTH, SEGMENT_LENGTH } from './config.js';
 
 function easeIn(a, b, t) { return a + (b - a) * t * t; }
 function easeInOut(a, b, t) { return a + (b - a) * (-Math.cos(t * Math.PI) / 2 + 0.5); }
-function easeOut(a, b, t) { return a + (b - a) * (1 - (1 - t) * (1 - t)); }
 
 export function buildTrack(def) {
   const segments = [];
@@ -44,7 +43,7 @@ export function buildTrack(def) {
   const tail = Math.min(60, segments.length);
   for (let n = 0; n < tail; n++) {
     const seg = segments[segments.length - tail + n];
-    const f = easeInOut(seg.p2.world.y, 0, n / tail);
+    const f = easeInOut(seg.p2.world.y, 0, n / Math.max(1, tail - 1));
     seg.p2.world.y = f;
     if (n + 1 < tail) segments[segments.length - tail + n + 1].p1.world.y = f;
   }
@@ -97,8 +96,10 @@ export function trackOutline(track) {
   for (let i = 0; i < track.segments.length; i += 2) {
     const seg = track.segments[i];
     pts.push({ x, z: seg.p1.world.z, index: i });
-    dx += seg.curve;
-    x += dx;
+    for (let j = i; j < Math.min(i + 2, track.segments.length); j++) {
+      dx += track.segments[j].curve;
+      x += dx;
+    }
   }
   return pts;
 }

@@ -4,7 +4,7 @@
 // and sprites and cars are painted back-to-front so hills clip them
 // naturally. All art is drawn with canvas paths — no image files.
 
-import { CAMERA_DEPTH, CAMERA_HEIGHT, DRAW_DISTANCE, PLAYER_Z, ROAD_WIDTH, SEGMENT_LENGTH } from './config.js';
+import { CAMERA_DEPTH, CAMERA_HEIGHT, DRAW_DISTANCE, PLAYER_Z, ROAD_WIDTH } from './config.js';
 
 function project(p, cameraX, cameraY, cameraZ, width, height) {
   p.camera.x = (p.world.x || 0) - cameraX;
@@ -40,7 +40,7 @@ export class Renderer {
     const sky = track.sky;
     sky.forEach((c, i) => g.addColorStop(i / (sky.length - 1), c));
     ctx.fillStyle = g;
-    ctx.fillRect(0, 0, width, height * 0.55);
+    ctx.fillRect(0, 0, width, height);
     // Sun / moon.
     const sx = width * track.sun.x + sunX * width * 0.02;
     const sy = height * track.sun.y;
@@ -55,32 +55,56 @@ export class Renderer {
     ctx.beginPath();
     ctx.arc(sx, sy, track.sun.r, 0, Math.PI * 2);
     ctx.fill();
-    // Distant hills silhouette.
-    ctx.fillStyle = 'rgba(20,16,40,0.55)';
-    ctx.beginPath();
-    ctx.moveTo(0, height * 0.55);
-    for (let x = 0; x <= width; x += 40) {
-      ctx.lineTo(x, height * 0.55 - 26 - 18 * Math.sin((x / width) * 9 + 1.3));
+    const horizon = height * 0.555;
+    if (track.id === 'neon-loop') {
+      for (let i = 0; i < 35; i++) {
+        const x = i * 42 - 42 + sunX * 18;
+        const bh = 23 + ((i * 41 + i * i * 3) % 107);
+        const w = 24 + (i * 19) % 19;
+        const y = horizon - bh;
+        ctx.fillStyle = i % 3 ? '#120e26' : '#1f1435';
+        ctx.fillRect(x, y, w, bh);
+        ctx.fillStyle = i % 2 ? '#37d6ff' : '#f05acf';
+        ctx.globalAlpha = 0.6;
+        ctx.fillRect(x, y, w, 2);
+        for (let f = 9; f < bh - 6; f += 11) {
+          if ((f + i) % 3) ctx.fillRect(x + 5, y + f, w * 0.46, 2);
+        }
+        ctx.globalAlpha = 1;
+      }
+    } else {
+      // Each environment has a different horizon silhouette.
+      const pine = track.id === 'pine-ridge';
+      for (let layer = 0; layer < 2; layer++) {
+        ctx.fillStyle = pine ? ['#709bb7', '#365c73'][layer] : ['#794257', '#50304b'][layer];
+        ctx.beginPath(); ctx.moveTo(0, horizon);
+        for (let x = 0; x <= width + 25; x += 25) {
+          const n = (x + sunX * (18 + 12 * layer)) / width;
+          const ripple = Math.sin(n * (17 + layer * 10) + layer * 2);
+          const peak = Math.abs(Math.sin(n * (8 + layer * 3) + 1)) ** (pine ? 2.4 : 1.2);
+          ctx.lineTo(x, horizon - 12 - peak * (pine ? 112 - layer * 34 : 25 - layer * 7) - ripple * (pine ? 10 : 5));
+        }
+        ctx.lineTo(width, horizon); ctx.closePath(); ctx.fill();
+      }
     }
-    ctx.lineTo(width, height * 0.55);
-    ctx.closePath();
-    ctx.fill();
   }
 
-  drawSegment(x, y, width, lanes, x1, y1, w1, x2, y2, w2, fog, track, segment) {
+  drawSegment(lanes, x1, y1, w1, x2, y2, w2, fog, track, segment) {
     const { ctx } = this;
     const r1 = w1 / Math.max(6, 2 * lanes);
     const r2 = w2 / Math.max(6, 2 * lanes);
     const l1 = w1 / Math.max(32, 8 * lanes);
     const l2 = w2 / Math.max(32, 8 * lanes);
-    const grass = segment.color === 'light' ? track.grass[0] : track.grass[1];
+    const light = segment.color === 'light';
+    const grass = light ? track.grass[0] : track.grass[1];
+    const edge = light ? track.edge : (track.id === 'neon-loop' ? '#751350' : '#e9e6db');
     const road = segment.color === 'light' ? track.road[0] : track.road[1];
     ctx.fillStyle = grass;
     ctx.fillRect(0, y2, this.width, y1 - y2);
     polygon(ctx, x1 - w1, y1, x1 + w1, y1, x2 + w2, y2, x2 - w2, y2, road);
     // Edge strips.
-    polygon(ctx, x1 - w1, y1, x1 - w1 + r1, y1, x2 - w2 + r2, y2, x2 - w2, y2, track.edge);
-    polygon(ctx, x1 + w1 - r1, y1, x1 + w1, y1, x2 + w2, y2, x2 + w2 - r2, y2, track.edge);
+    polygon(ctx, x1 - w1, y1, x1 - w1 + r1, y1, x2 - w2 + r2, y2, x2 - w2, y2, edge);
+    polygon(ctx, x1 + w1 - r1, y1, x1 + w1, y1, x2 + w2, y2, x2 + w2 - r2, y2, edge);
     // Centre dashes.
     if (segment.color === 'light') {
       polygon(ctx, x1 - l1, y1, x1 + l1, y1, x2 + l2, y2, x2 - l2, y2, track.line);
@@ -91,14 +115,12 @@ export class Renderer {
       polygon(ctx, x1 - bw, y1, x1 + bw, y1, x2 + w2 * 0.72, y2, x2 - w2 * 0.72, y2, 'rgba(55,232,255,0.85)');
       polygon(ctx, x1 - bw * 0.5, y1, x1 + bw * 0.5, y1, x2 + w2 * 0.36, y2, x2 - w2 * 0.36, y2, 'rgba(255,255,255,0.9)');
     }
-    // Start line.
-    if (segment.index === 0) {
-      const sw = w1 * 0.9;
-      polygon(ctx, x1 - sw, y1, x1 + sw, y1, x2 + w2 * 0.9, y2, x2 - w2 * 0.9, y2, '#f5f5f5');
-      ctx.fillStyle = '#111';
-      for (let i = 0; i < 8; i++) {
-        const fx = x1 - sw + (2 * sw * i) / 8;
-        polygon(ctx, fx, y1, fx + sw / 8, y1, x2 - w2 * 0.9 + (2 * w2 * 0.9 * i) / 8 + w2 * 0.9 / 8, y2, x2 - w2 * 0.9 + (2 * w2 * 0.9 * i) / 8, y2, '#111');
+    // Two rows of checks: the leading edge coincides with the lap line.
+    if (segment.index < 2) {
+      for (let i = 0; i < 12; i++) {
+        const a = -0.87 + i * 1.74 / 12, b = a + 1.74 / 12;
+        polygon(ctx, x1 + w1 * a, y1, x1 + w1 * b, y1,
+          x2 + w2 * b, y2, x2 + w2 * a, y2, (i + segment.index) % 2 ? '#191922' : '#fff');
       }
     }
     // Fog wash over the far end.
@@ -152,16 +174,16 @@ export class Renderer {
 
   drawGantry(x, y, w, track) {
     const { ctx } = this;
-    const h = 130;
+    const h = Math.max(18, Math.min(175, w * 0.63));
     ctx.fillStyle = '#22222c';
     ctx.fillRect(x - w, y - h, 14, h);
     ctx.fillRect(x + w - 14, y - h, 14, h);
     ctx.fillStyle = '#ffd23e';
-    ctx.fillRect(x - w, y - h, w * 2, 34);
+    ctx.fillRect(x - w, y - h, w * 2, h * 0.28);
     ctx.fillStyle = '#14141c';
-    ctx.font = 'bold 20px system-ui, sans-serif';
+    ctx.font = `900 ${Math.max(7, Math.floor(h * 0.19))}px system-ui, sans-serif`;
     ctx.textAlign = 'center';
-    ctx.fillText('★ APEX DRIFT GP ★', x, y - h + 24);
+    ctx.fillText('APEX  /  START · FINISH', x, y - h * 0.80, w * 1.78);
   }
 
   drawSprite(sprite, segment, track, width) {
@@ -270,12 +292,9 @@ export class Renderer {
     const segments = state.track.segments;
     const baseSegment = state.baseSegment;
     const basePercent = state.basePercent;
-    const playerSegment = state.playerSegment;
-    const playerPercent = state.playerPercent;
     const playerX = state.playerX;
-    const speedPercent = state.speed / state.car.topSpeed;
     // Camera rides PLAYER_Z behind the player, at the player's road height.
-    const cameraZ = state.position - PLAYER_Z;
+    const cameraZ = (state.position - PLAYER_Z + state.track.length) % state.track.length;
     const cameraY = CAMERA_HEIGHT + (state.playerY || 0);
     const cameraX = playerX * ROAD_WIDTH;
 
@@ -296,13 +315,20 @@ export class Renderer {
       x += dx;
       dx += seg.curve;
       if (seg.p1.camera.z <= CAMERA_DEPTH || seg.p2.screen.y >= seg.p1.screen.y || seg.p2.screen.y >= maxY) continue;
-      this.drawSegment(0, 0, width, 3, seg.p1.screen.x, seg.p1.screen.y, seg.p1.screen.w, seg.p2.screen.x, seg.p2.screen.y, seg.p2.screen.w, seg.fog, track, seg);
+      this.drawSegment(3, seg.p1.screen.x, seg.p1.screen.y, seg.p1.screen.w, seg.p2.screen.x, seg.p2.screen.y, seg.p2.screen.w, seg.fog, track, seg);
       maxY = seg.p2.screen.y;
     }
     // Sprites and cars, far to near.
     for (let n = DRAW_DISTANCE - 1; n > 0; n--) {
       const seg = segments[(baseSegment.index + n) % segments.length];
-      for (const sprite of seg.sprites) this.drawSprite(sprite, seg, track, width);
+      const spriteY = seg.p1.screen.y;
+      if (seg.p1.camera.z <= CAMERA_DEPTH || spriteY > height * 1.25) continue;
+      if (seg.sprites.length && spriteY < seg.clip + 38) {
+        ctx.save();
+        ctx.beginPath(); ctx.rect(0, 0, width, Math.min(height, seg.clip + 2)); ctx.clip();
+        for (const sprite of seg.sprites) this.drawSprite(sprite, seg, track, width);
+        ctx.restore();
+      }
       for (const car of seg.cars) {
         if (car.isPlayer) continue;
         const spriteScale = seg.p1.screen.scale;
@@ -313,7 +339,8 @@ export class Renderer {
         const destW = width * 0.085 * (PLAYER_Z / Math.max(50, seg.p1.camera.z));
         if (destW > 2 && destY < seg.clip + 40) this.drawCar(destX, destY, destW, car.livery, { bounce: Math.sin(state.time * 0.3 + car.z) * destW * 0.02 });
       }
-      if (seg === playerSegment) {
+    }
+    {
         const bounce = state.offRoad ? Math.sin(state.time * 0.6) * 3 : Math.sin(state.time * 0.25) * 1.2;
         this.drawCar(
           width / 2 + (state.drift * width * 0.02),
@@ -332,10 +359,6 @@ export class Renderer {
             ctx.fill();
           }
         }
-      }
     }
-    void playerPercent;
-    void PLAYER_Z;
-    void SEGMENT_LENGTH;
   }
 }
