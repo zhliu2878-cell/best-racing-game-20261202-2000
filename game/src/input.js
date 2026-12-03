@@ -29,7 +29,7 @@ export class Input {
       this.mouse.clicked = true;
       if (this.onFirstGesture) { const f = this.onFirstGesture; this.onFirstGesture = null; f(); }
     });
-    window.addEventListener('blur', () => { this.keys = {}; });
+    window.addEventListener('blur', () => { this.keys = {}; this.pressed = {}; });
   }
 
   down(...codes) { return codes.some((c) => this.keys[c]); }

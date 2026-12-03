@@ -8,7 +8,7 @@ import {
 } from './config.js';
 import { buildTrack, findSegment } from './track.js';
 
-export const MAX_SPEED_RATIO = 1;
+function wrap(z, length) { return ((z % length) + length) % length; }
 
 export class Race {
   constructor(trackDef, carDef, seed = 1) {
@@ -19,7 +19,8 @@ export class Race {
   }
 
   reset(seed = 1) {
-    this.position = 0; // player z along the track
+    this.distance = -SEGMENT_LENGTH * 17; // start last, behind the line
+    this.position = wrap(this.distance, this.track.length);
     this.playerX = 0; // -1..1 across the road (0 = centre)
     this.speed = 0;
     this.lap = 1;
@@ -32,6 +33,7 @@ export class Race {
     this.boosting = false;
     this.offRoad = false;
     this.drift = 0;
+    this.bump = 0;
     this.steer = 0;
     this.countdown = 0;
     this.rngState = seed * 2654435761 + 97;
@@ -41,18 +43,19 @@ export class Race {
       // Grid: player starts last (8th), opponents staggered ahead.
       this.opponents.push({
         livery,
-        z: (i + 1) * SEGMENT_LENGTH * 2.2,
-        offset: (this.rand() - 0.5) * 1.2,
+        total: this.distance + (i + 1) * SEGMENT_LENGTH * 2.2,
+        offset: (i % 2 ? 0.43 : -0.43) + (this.rand() - 0.5) * 0.14,
         speed: 0,
         topSpeed: this.car.topSpeed * (0.82 + this.rand() * 0.14),
         accel: this.car.accel * (0.8 + this.rand() * 0.25),
         lap: 1,
-        total: 0,
         finished: false,
         finishTime: 0,
         wobble: this.rand() * Math.PI * 2,
       });
     }
+    for (const o of this.opponents) o.z = wrap(o.total, this.track.length);
+    this.refreshCarSegments();
     this.updateSegments();
   }
 
@@ -69,38 +72,38 @@ export class Race {
     // pseudo-3D racers): position is the player's z, the camera's z is
     // position - PLAYER_Z, so cars ahead are measured from the camera and
     // read at their true size instead of looming twice as large.
-    const cameraZ = this.position - PLAYER_Z;
+    const cameraZ = wrap(this.position - PLAYER_Z, this.track.length);
     this.baseSegment = findSegment(this.track, cameraZ);
     this.basePercent = (((cameraZ % SEGMENT_LENGTH) + SEGMENT_LENGTH) % SEGMENT_LENGTH) / SEGMENT_LENGTH;
-    this.playerSegment = findSegment(this.track, this.position + SEGMENT_LENGTH * 4.5);
-    this.playerPercent = ((this.position + SEGMENT_LENGTH * 4.5) % SEGMENT_LENGTH) / SEGMENT_LENGTH;
-    this.playerY = this.playerSegment.p1.world.y;
+    this.playerSegment = findSegment(this.track, this.position);
+    this.playerPercent = (this.position % SEGMENT_LENGTH) / SEGMENT_LENGTH;
+    const {p1, p2} = this.playerSegment;
+    this.playerY = p1.world.y + (p2.world.y - p1.world.y) * this.playerPercent;
   }
 
   get speedRatio() { return this.speed / this.car.topSpeed; }
-  get totalProgress() { return (this.lap - 1) * this.track.length + this.position; }
+  get totalProgress() { return this.distance; }
 
   positionRank() {
-    let rank = 1;
-    for (const o of this.opponents) if (o.total > this.totalProgress) rank++;
-    return rank;
+    return this.standings.findIndex((row) => row.isPlayer) + 1;
   }
 
   update(dt, input) {
     if (this.finished) return;
     if (this.countdown > 0) return; // held at the line during the countdown
+    const prevTime = this.raceTime;
     this.raceTime += dt;
 
     const playerSegment = findSegment(this.track, this.position + SEGMENT_LENGTH * 4.5);
     const speedRatio = this.speedRatio;
-    const dx = dt * 2.4 * speedRatio;
+    const dx = dt * 2.4 * Math.abs(speedRatio);
 
     // Steering: sharper at low speed, looser at full speed; drifting when
     // steering hard at speed builds the drift value (and boost).
     const steerInput = (input.down('ArrowLeft', 'KeyA') ? -1 : 0) + (input.down('ArrowRight', 'KeyD') ? 1 : 0);
     this.steer = steerInput;
     const steerAmount = steerInput * dx * (0.9 + this.car.grip * 0.12);
-    this.playerX += steerAmount;
+    this.playerX += steerAmount * (this.speed < 0 ? -1 : 1);
     const targetDrift = steerInput !== 0 && speedRatio > 0.55 ? steerInput * Math.min(1, speedRatio) : 0;
     this.drift += (targetDrift - this.drift) * Math.min(1, dt * 6);
     if (Math.abs(this.drift) > 0.6) this.boost = Math.min(1, this.boost + dt * 0.05);
@@ -109,18 +112,16 @@ export class Race {
     this.playerX -= dx * speedRatio * playerSegment.curve * 0.32;
 
     // Throttle / brake.
-    const boosting = input.down('Space') && this.boost > 0.05 && this.speed > this.car.topSpeed * 0.25;
+    const boosting = input.down('Space') && input.down('ArrowUp', 'KeyW') && this.boost > 0.05 && this.speed > this.car.topSpeed * 0.25;
     this.boosting = boosting;
-    if (input.down('ArrowUp', 'KeyW')) {
-      this.speed += this.car.accel * dt * (boosting ? 1.55 : 1);
-    } else {
-      this.speed -= this.car.topSpeed * 0.28 * dt;
-    }
-    if (input.down('ArrowDown', 'KeyS')) {
-      // Brake, or reverse out if already stopped (to escape a wall or
-      // the verge after spinning off).
-      if (this.speed <= 0) this.speed = Math.max(-2500, this.speed - this.car.accel * 0.6 * dt);
-      else this.speed -= this.car.brake * dt;
+    const gas = input.down('ArrowUp', 'KeyW');
+    const brake = input.down('ArrowDown', 'KeyS');
+    if (brake && this.speed > 0) this.speed = Math.max(0, this.speed - this.car.brake * dt);
+    else if (gas) this.speed += this.car.accel * dt * (boosting ? 1.55 : 1);
+    else if (brake) this.speed = Math.max(-2500, this.speed - this.car.accel * 0.6 * dt);
+    else {
+      const drag = this.car.topSpeed * 0.28 * dt;
+      this.speed = Math.sign(this.speed) * Math.max(0, Math.abs(this.speed) - drag);
     }
     if (boosting) this.boost = Math.max(0, this.boost - dt * 0.34);
 
@@ -131,42 +132,41 @@ export class Race {
     this.offRoad = Math.abs(this.playerX) > 1;
     if (this.offRoad) {
       this.speed -= this.speed * 0.9 * dt;
-      if (this.speed > this.car.topSpeed * 0.35) this.speed = this.car.topSpeed * 0.35;
+      if (this.speed > this.car.topSpeed * this.car.offRoad) this.speed = this.car.topSpeed * this.car.offRoad;
     }
-    // Boost pads refill the meter.
-    if (playerSegment.boost && Math.abs(this.playerX) < 1) {
-      this.boost = Math.min(1, this.boost + dt * 0.9);
-    }
-
-    this.speed = Math.max(0, Math.min(this.speed, this.car.topSpeed * (boosting ? 1.18 : 1)));
+    this.speed = Math.max(-2500, Math.min(this.speed, this.car.topSpeed * (boosting ? 1.18 : 1)));
     this.playerX = Math.max(-2.4, Math.min(2.4, this.playerX));
 
-    const prevPosition = this.position;
-    this.position += this.speed * dt;
-
-    // Lap line: wrap position, record the lap.
-    if (this.position >= this.track.length) {
-      this.position -= this.track.length;
-      const lapMs = (this.raceTime - this.lapStart) * 1000;
-      if (this.lap > 0 && this.raceTime > 5) this.lapTimes.push(lapMs);
-      this.lapStart = this.raceTime;
-      this.lap++;
-      if (this.lap > TOTAL_LAPS) {
-        this.finished = true;
-        this.finishTime = this.raceTime;
-        this.lap = TOTAL_LAPS;
-        this.position = this.track.length - 1;
+    const length = this.track.length;
+    const prev = this.distance;
+    this.distance = Math.max(-SEGMENT_LENGTH * 60, prev + this.speed * dt);
+    // Intersect the movement interval so a narrow pad cannot be skipped at speed.
+    if (this.distance > prev && Math.abs(this.playerX) <= 0.72) {
+      for (let i = Math.floor(prev / SEGMENT_LENGTH) + 1; i <= Math.floor(this.distance / SEGMENT_LENGTH); i++) {
+        if (findSegment(this.track, i * SEGMENT_LENGTH).boost) this.boost = Math.min(1, this.boost + 0.18);
       }
     }
-    void prevPosition;
-
-    this.updateOpponents(dt);
-    this.resolveCollisions();
+    // Use absolute progress so reversing over the line cannot add laps.
+    const nextLine = this.lap * length;
+    if (this.distance >= nextLine) {
+      const crossingTime = prevTime + dt * (nextLine - prev) / (this.distance - prev);
+      this.lapTimes.push((crossingTime - this.lapStart) * 1000);
+      this.lapStart = crossingTime;
+      if (this.lap === TOTAL_LAPS) {
+        this.finished = true;
+        this.finishTime = this.raceTime = crossingTime;
+        this.distance = nextLine;
+      } else this.lap++;
+    }
+    this.position = wrap(this.distance, length);
+    this.updateOpponents(this.raceTime - prevTime);
+    if (!this.finished) this.resolveCollisions();
+    this.refreshCarSegments();
     this.updateSegments();
   }
 
   updateOpponents(dt) {
-    const playerSeg = findSegment(this.track, this.position);
+
     for (const o of this.opponents) {
       if (o.finished) continue;
       const seg = findSegment(this.track, o.z);
@@ -179,23 +179,24 @@ export class Race {
       const desired = -seg.curve * 0.18 + Math.sin(this.raceTime * 0.5 + o.wobble) * 0.12;
       o.offset += (desired - o.offset) * Math.min(1, dt * 1.2);
       o.offset = Math.max(-0.9, Math.min(0.9, o.offset));
-      o.z += o.speed * dt;
-      if (o.z >= this.track.length) {
-        o.z -= this.track.length;
-        o.lap++;
-        if (o.lap > TOTAL_LAPS) {
-          o.finished = true;
-          o.finishTime = this.raceTime;
-          o.lap = TOTAL_LAPS;
-          o.z = this.track.length - 1;
-        }
+      const prev = o.total;
+      o.total += o.speed * dt;
+      const finishLine = TOTAL_LAPS * this.track.length;
+      if (o.total >= finishLine) {
+        o.finished = true;
+        o.finishTime = this.raceTime - dt + dt * (finishLine - prev) / (o.total - prev);
+        o.total = finishLine;
       }
-      o.total = (o.lap - 1) * this.track.length + o.z;
-      void playerSeg;
+      o.lap = Math.min(TOTAL_LAPS, Math.max(1, Math.floor(o.total / this.track.length) + 1));
+      o.z = wrap(o.total, this.track.length);
     }
+  }
+
+  refreshCarSegments() {
     // Keep each segment's car list fresh for the renderer.
-    for (const seg of this.track.segments) seg.cars = [];
+    for (const seg of this.track.segments) seg.cars.length = 0;
     for (const o of this.opponents) {
+      if (o.finished) continue;
       const seg = findSegment(this.track, o.z);
       seg.cars.push({ offset: o.offset, z: o.z, livery: o.livery, isPlayer: false });
     }
@@ -203,6 +204,7 @@ export class Race {
 
   resolveCollisions() {
     for (const o of this.opponents) {
+      if (o.finished) continue;
       const dz = o.z - this.position;
       const wrapped = Math.abs(dz) > this.track.length / 2
         ? dz - Math.sign(dz) * this.track.length : dz;
